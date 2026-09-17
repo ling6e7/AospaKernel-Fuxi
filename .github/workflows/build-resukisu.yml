@@ -13,6 +13,7 @@ on:
           - upstream/v9.2
           - main
           - dev
+          - next/1.6
       hook_type:
         description: '钩子类型'
         required: false
