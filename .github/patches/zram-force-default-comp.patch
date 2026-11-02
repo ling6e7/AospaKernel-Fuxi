@@ -1,0 +1,40 @@
+--- a/drivers/block/zram/zram_drv.c
++++ b/drivers/block/zram/zram_drv.c
+@@ -46,6 +46,14 @@
+ 
+ /* Module params (documentation at end) */
+ static unsigned int num_devices = 1;
++
++/*
++ * Vendor boot scripts (e.g. /vendor/bin/init.qcom.post_boot.sh) hardcode
++ * "lz4" into comp_algorithm on every boot, overriding the kernel default.
++ * Keep CONFIG_ZRAM_DEF_COMP instead.  Can be turned off at runtime with
++ *   echo 0 > /sys/module/zram/parameters/force_default_comp
++ */
++static bool force_default_comp = true;
+ /*
+  * Pages that compress to sizes equals or greater than this are stored
+  * uncompressed in memory.
+@@ -1014,6 +1022,12 @@
+ 	if (sz > 0 && compressor[sz - 1] == '\n')
+ 		compressor[sz - 1] = 0x00;
+ 
++	if (force_default_comp) {
++		pr_info("zram: comp_algorithm change to \"%s\" ignored (force_default_comp)\n",
++			compressor);
++		return len;
++	}
++
+ 	if (!zcomp_available_algorithm(compressor))
+ 		return -EINVAL;
+ 
+@@ -2138,6 +2152,9 @@
+ 
+ module_param(num_devices, uint, 0);
+ MODULE_PARM_DESC(num_devices, "Number of pre-created zram devices");
++module_param(force_default_comp, bool, 0644);
++MODULE_PARM_DESC(force_default_comp,
++	"Ignore comp_algorithm writes and keep CONFIG_ZRAM_DEF_COMP");
+ 
+ MODULE_LICENSE("Dual BSD/GPL");
+ MODULE_AUTHOR("Nitin Gupta <ngupta@vflare.org>");
