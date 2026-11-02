@@ -1,150 +1,80 @@
-# How do I submit patches to Android Common Kernels
+<div align="center">
 
-1. BEST: Make all of your changes to upstream Linux. If appropriate, backport to the stable releases.
-   These patches will be merged automatically in the corresponding common kernels. If the patch is already
-   in upstream Linux, post a backport of the patch that conforms to the patch requirements below.
-   - Do not send patches upstream that contain only symbol exports. To be considered for upstream Linux,
-additions of `EXPORT_SYMBOL_GPL()` require an in-tree modular driver that uses the symbol -- so include
-the new driver or changes to an existing driver in the same patchset as the export.
-   - When sending patches upstream, the commit message must contain a clear case for why the patch
-is needed and beneficial to the community. Enabling out-of-tree drivers or functionality is not
-not a persuasive case.
+# AOSPA · Fuxi Kernel
 
-2. LESS GOOD: Develop your patches out-of-tree (from an upstream Linux point-of-view). Unless these are
-   fixing an Android-specific bug, these are very unlikely to be accepted unless they have been
-   coordinated with kernel-team@android.com. If you want to proceed, post a patch that conforms to the
-   patch requirements below.
+Linux 5.15 for the Xiaomi 13 (`fuxi`), built for AOSPA
 
-# Common Kernel patch requirements
+[![Build](https://github.com/SamrtinSinale/AOSPA-Fuxi/actions/workflows/build-kernelsu.yml/badge.svg?branch=KernelSU-Branch)](https://github.com/SamrtinSinale/AOSPA-Fuxi/actions/workflows/build-kernelsu.yml)
+[![Kernel](https://img.shields.io/badge/kernel-5.15.185-0b7285?style=flat-square)](#)
+[![Root](https://img.shields.io/badge/root-BakaSU%20%7C%20FinaSU-2f9e44?style=flat-square)](#)
 
-- All patches must conform to the Linux kernel coding standards and pass `scripts/checkpatch.pl`
-- Patches shall not break gki_defconfig or allmodconfig builds for arm, arm64, x86, x86_64 architectures
-(see  https://source.android.com/setup/build/building-kernels)
-- If the patch is not merged from an upstream branch, the subject must be tagged with the type of patch:
-`UPSTREAM:`, `BACKPORT:`, `FROMGIT:`, `FROMLIST:`, or `ANDROID:`.
-- All patches must have a `Change-Id:` tag (see https://gerrit-review.googlesource.com/Documentation/user-changeid.html)
-- If an Android bug has been assigned, there must be a `Bug:` tag.
-- All patches must have a `Signed-off-by:` tag by the author and the submitter
+**English** · [简体中文](README.zh-CN.md)
 
-Additional requirements are listed below based on patch type
+</div>
 
-## Requirements for backports from mainline Linux: `UPSTREAM:`, `BACKPORT:`
+## Features
 
-- If the patch is a cherry-pick from Linux mainline with no changes at all
-    - tag the patch subject with `UPSTREAM:`.
-    - add upstream commit information with a `(cherry picked from commit ...)` line
-    - Example:
-        - if the upstream commit message is
-```
-        important patch from upstream
+- **FUSE zero-width guard** — rejects lookups whose name contains `Default_Ignorable_Code_Point`
+- **ZRAM LZ4KD** — LZ4KD compressor, zram backend entry, locked default compressor
+- **Network tweaks** — BBRv3, IPSet up to 65534, FQ / FQ_CODEL / CAKE, WireGuard, CIFS
+- **SUSFS** — kernel side from `simonpunk/susfs4ksu`
+- **ReKernel-X** — driver sources cloned at build time
 
-        This is the detailed description of the important patch
+## Branches
 
-        Signed-off-by: Fred Jones <fred.jones@foo.org>
-```
->- then Joe Smith would upload the patch for the common kernel as
-```
-        UPSTREAM: important patch from upstream
+| Branch | Root manager | Hook backend |
+| :-- | :-- | :-- |
+| `KernelSU-Branch` | BakaSU or FinaSU | SUSFS Inline with SUSFS, Tracepoint without |
+| `FolkPatch-Build` | KernelPatch / APatch | patched by `kptools` |
 
-        This is the detailed description of the important patch
+## Build
 
-        Signed-off-by: Fred Jones <fred.jones@foo.org>
+Actions → **Build Kernel · KernelSU** → *Run workflow*
 
-        Bug: 135791357
-        Change-Id: I4caaaa566ea080fa148c5e768bb1a0b6f7201c01
-        (cherry picked from commit c31e73121f4c1ec41143423ac6ce3ce6dafdcec1)
-        Signed-off-by: Joe Smith <joe.smith@foo.org>
-```
+| Input | Values |
+| :-- | :-- |
+| Root manager | `BakaSU`, `FinaSU` |
+| SUSFS | on / off |
+| ZRAM LZ4KD compressor | on / off |
+| Network tweaks | on / off |
+| FUSE zero-width guard | on / off |
+| ReKernel branch | `main`, `dev`, `upstream/main`, `upstream/v9.2` |
 
-- If the patch requires any changes from the upstream version, tag the patch with `BACKPORT:`
-instead of `UPSTREAM:`.
-    - use the same tags as `UPSTREAM:`
-    - add comments about the changes under the `(cherry picked from commit ...)` line
-    - Example:
-```
-        BACKPORT: important patch from upstream
+Output: `Fuxi-<manager>-<date>.zip`, released as `<manager>-Build-<date>-<run>`.
 
-        This is the detailed description of the important patch
+FinaSU builds inject the manager signing certificate into the second trust slot, declared as a release key (`KSU_SECOND_SIGNATURE_RELEASE=1`). Preinit is required.
 
-        Signed-off-by: Fred Jones <fred.jones@foo.org>
+## Flash
 
-        Bug: 135791357
-        Change-Id: I4caaaa566ea080fa148c5e768bb1a0b6f7201c01
-        (cherry picked from commit c31e73121f4c1ec41143423ac6ce3ce6dafdcec1)
-        [joe: Resolved minor conflict in drivers/foo/bar.c ]
-        Signed-off-by: Joe Smith <joe.smith@foo.org>
+Flash the AnyKernel3 zip, then reboot. The kernel reports `5.15.185-AOSPA-BY@Samrtin`.
+
+## Verify
+
+```sh
+uname -a
+cat /sys/block/zram0/comp_algorithm
+cat /proc/sys/net/ipv4/tcp_available_congestion_control
+dmesg | grep -E "dispatcher installed|susfs is initialized"
 ```
 
-## Requirements for other backports: `FROMGIT:`, `FROMLIST:`,
+## Troubleshooting
 
-- If the patch has been merged into an upstream maintainer tree, but has not yet
-been merged into Linux mainline
-    - tag the patch subject with `FROMGIT:`
-    - add info on where the patch came from as `(cherry picked from commit <sha1> <repo> <branch>)`. This
-must be a stable maintainer branch (not rebased, so don't use `linux-next` for example).
-    - if changes were required, use `BACKPORT: FROMGIT:`
-    - Example:
-        - if the commit message in the maintainer tree is
-```
-        important patch from upstream
+| Symptom | Fix |
+| :-- | :-- |
+| No root after flashing | rebuild with the matching manager, or reinstall the matching APK |
+| Zygisk Next: `Could not connect to service!` | remove `ap`, `apd`, `fp` from `/data/adb`, then reboot |
+| zram falls back to `lz4` | `echo 0 > /sys/module/zram/parameters/force_default_comp` |
+| Manager reports a PR build | rebuild with `KSU_SECOND_SIGNATURE_RELEASE=1` |
 
-        This is the detailed description of the important patch
+## Credits
 
-        Signed-off-by: Fred Jones <fred.jones@foo.org>
-```
->- then Joe Smith would upload the patch for the common kernel as
-```
-        FROMGIT: important patch from upstream
+- [KernelSU](https://github.com/tiann/KernelSU)
+- [BakaSU](https://github.com/Baka-SU/BakaSU)
+- [FinaSU](https://github.com/LyraVoid/FinaSU)
+- [susfs4ksu](https://gitlab.com/simonpunk/susfs4ksu)
+- [ReKernel-X](https://github.com/myflavor/ReKernel-X)
+- [AnyKernel3](https://github.com/osm0sis/AnyKernel3)
+- [Neutron-Toolchains](https://github.com/Neutron-Toolchains)
+- [WildKernels](https://github.com/WildKernels/kernel_patches)
 
-        This is the detailed description of the important patch
-
-        Signed-off-by: Fred Jones <fred.jones@foo.org>
-
-        Bug: 135791357
-        (cherry picked from commit 878a2fd9de10b03d11d2f622250285c7e63deace
-         https://git.kernel.org/pub/scm/linux/kernel/git/foo/bar.git test-branch)
-        Change-Id: I4caaaa566ea080fa148c5e768bb1a0b6f7201c01
-        Signed-off-by: Joe Smith <joe.smith@foo.org>
-```
-
-
-- If the patch has been submitted to LKML, but not accepted into any maintainer tree
-    - tag the patch subject with `FROMLIST:`
-    - add a `Link:` tag with a link to the submittal on lore.kernel.org
-    - add a `Bug:` tag with the Android bug (required for patches not accepted into
-a maintainer tree)
-    - if changes were required, use `BACKPORT: FROMLIST:`
-    - Example:
-```
-        FROMLIST: important patch from upstream
-
-        This is the detailed description of the important patch
-
-        Signed-off-by: Fred Jones <fred.jones@foo.org>
-
-        Bug: 135791357
-        Link: https://lore.kernel.org/lkml/20190619171517.GA17557@someone.com/
-        Change-Id: I4caaaa566ea080fa148c5e768bb1a0b6f7201c01
-        Signed-off-by: Joe Smith <joe.smith@foo.org>
-```
-
-## Requirements for Android-specific patches: `ANDROID:`
-
-- If the patch is fixing a bug to Android-specific code
-    - tag the patch subject with `ANDROID:`
-    - add a `Fixes:` tag that cites the patch with the bug
-    - Example:
-```
-        ANDROID: fix android-specific bug in foobar.c
-
-        This is the detailed description of the important fix
-
-        Fixes: 1234abcd2468 ("foobar: add cool feature")
-        Change-Id: I4caaaa566ea080fa148c5e768bb1a0b6f7201c01
-        Signed-off-by: Joe Smith <joe.smith@foo.org>
-```
-
-- If the patch is a new feature
-    - tag the patch subject with `ANDROID:`
-    - add a `Bug:` tag with the Android bug (required for android-specific features)
-
+<div align="center"><sub>Not affiliated with Xiaomi or AOSPA.</sub></div>
