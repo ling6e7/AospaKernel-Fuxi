@@ -1,0 +1,181 @@
+name: Build Kernel · FolkPatch
+run-name: Build Kernel · FolkPatch
+
+on:
+  workflow_dispatch:
+    inputs:
+      rekernel_branch:
+        description: 'ReKernel'
+        required: false
+        default: main
+        type: choice
+        options: [upstream/main, upstream/v9.2, main, dev]
+      net_enhance:
+        description: 'Network tweaks'
+        required: false
+        default: true
+        type: boolean
+      lz4kd:
+        description: 'ZRAM LZ4KD'
+        required: false
+        default: true
+        type: boolean
+  push:
+    branches: [FolkPatch-Build]
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: kernel-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 1
+          ref: FolkPatch-Build
+
+      - name: Resolve inputs
+        run: |
+          echo "RKX_BR=${RKX_IN:-main}" >> $GITHUB_ENV
+          echo "NET=${NET_IN:-true}" >> $GITHUB_ENV
+          echo "FUSE=true" >> $GITHUB_ENV
+          echo "LZ4=${LZ4_IN:-true}" >> $GITHUB_ENV
+        env:
+          RKX_IN: ${{ inputs.rekernel_branch }}
+          NET_IN: ${{ inputs.net_enhance }}
+          LZ4_IN: ${{ inputs.lz4kd }}
+
+      - name: Install dependencies
+        run: |
+          sudo apt update
+          sudo apt install -y bc bison build-essential ccache curl flex g++-multilib \
+            gcc-multilib git gnupg libssl-dev libelf-dev cpio zip xz-utils wget python3 unzip
+
+      - name: Setup toolchain
+        run: |
+          mkdir -p toolchains/clang && cd toolchains/clang
+          curl -LO https://raw.githubusercontent.com/Neutron-Toolchains/antman/main/antman
+          chmod +x antman && ./antman -S
+
+      - name: Apply kernel patches
+        run: |
+          set -e
+          P=.github/patches
+          if [ "$FUSE" = "true" ]; then
+            patch -p1 --forward < $P/fuse-reject-ignorable.patch
+          fi
+          if [ "$LZ4" = "true" ]; then
+            patch -p1 --forward --fuzz=3 < $P/lz4kd-core.patch
+            patch -p1 --forward < $P/zram-def-comp-lz4kd.patch
+            patch -p1 --forward < $P/zram-backends-lz4kd.patch
+            patch -p1 --forward < $P/zram-force-default-comp.patch
+          fi
+          if [ "$NET" = "true" ]; then
+            curl -sSLO https://raw.githubusercontent.com/WildKernels/kernel_patches/main/common/bbrv3/0001-net-tcp-backport-BBRv3-to-android13-5.15.patch
+            patch -p1 --forward -F 3 < 0001-net-tcp-backport-BBRv3-to-android13-5.15.patch
+            rm -f 0001-net-tcp-backport-BBRv3-to-android13-5.15.patch
+            echo "BBR3=1" >> $GITHUB_ENV
+          fi
+
+      - name: Configure defconfig
+        run: |
+          set -e
+          D=arch/arm64/configs/fuxi_defconfig
+          set_kv() {
+            grep -q "^$1=" $D && sed -i "s|^$1=.*|$1=$2|" $D || echo "$1=$2" >> $D
+          }
+          if [ "$LZ4" = "true" ]; then
+            set_kv CONFIG_CRYPTO_LZ4KD y
+            sed -i '/^CONFIG_ZRAM_DEF_COMP_[A-Z0-9]*=y$/d' $D
+            echo 'CONFIG_ZRAM_DEF_COMP_LZ4KD=y' >> $D
+          fi
+          if [ "$NET" = "true" ]; then
+            for c in IP_SET IP_SET_BITMAP_IP IP_SET_BITMAP_IPMAC IP_SET_BITMAP_PORT \
+              IP_SET_HASH_IP IP_SET_HASH_IPMARK IP_SET_HASH_IPPORT IP_SET_HASH_IPPORTIP \
+              IP_SET_HASH_IPPORTNET IP_SET_HASH_IPMAC IP_SET_HASH_MAC IP_SET_HASH_NETPORTNET \
+              IP_SET_HASH_NET IP_SET_HASH_NETNET IP_SET_HASH_NETPORT IP_SET_HASH_NETIFACE \
+              IP_SET_LIST_SET NETFILTER_XT_MATCH_ADDRTYPE NETFILTER_XT_SET \
+              NETFILTER_XT_TARGET_LOG NETFILTER_XT_MATCH_RECENT IP6_NF_NAT \
+              IP6_NF_TARGET_MASQUERADE TCP_CONG_ADVANCED TCP_CONG_BBR TCP_CONG_CUBIC \
+              TCP_CONG_BIC TCP_CONG_WESTWOOD TCP_CONG_HTCP NET_SCH_FQ NET_SCH_FQ_CODEL \
+              NET_SCH_CAKE NET_ACT_CONNMARK IP_NF_TARGET_TTL IP6_NF_TARGET_HL \
+              IP6_NF_MATCH_HL WIREGUARD NETWORK_FILESYSTEMS KEYS CIFS CIFS_XATTR CIFS_POSIX; do
+              set_kv CONFIG_$c y
+            done
+            set_kv CONFIG_IP_SET_MAX 65534
+            if [ "$BBR3" = "1" ]; then
+              set_kv CONFIG_TCP_CONG_BBR3 y
+              set_kv CONFIG_DEFAULT_TCP_CONG '"bbr3"'
+            else
+              set_kv CONFIG_DEFAULT_TCP_CONG '"bbr"'
+            fi
+          fi
+
+      - name: Setup ReKernel
+        run: |
+          git clone --depth=1 --tags -b "$RKX_BR" https://github.com/myflavor/ReKernel-X.git Re-Kernel
+          mkdir -p drivers/rekernel
+          cp -f Re-Kernel/LKM-Source/rkx*.c Re-Kernel/LKM-Source/rkx*.h drivers/rekernel/
+          VER=$(cd Re-Kernel && git describe --tags --abbrev=0 2>/dev/null | sed 's/^v//')
+          [ -z "$VER" ] && [ "$RKX_BR" = "main" ] && VER=$(curl -sL https://api.github.com/repos/myflavor/ReKernel-X/tags | grep -oP '"name":\s*"\K[^"]+' | head -1)
+          [ -z "$VER" ] && VER=$(cd Re-Kernel && git rev-parse --short HEAD)
+          echo "RKX_VER=${VER:-unknown}" >> $GITHUB_ENV
+          sed 's/obj-m/obj-$(CONFIG_REKERNEL)/' Re-Kernel/LKM-Source/Makefile > drivers/rekernel/Makefile
+          echo "ccflags-y += -DRKX_VERSION=\\\"r${VER}\\\"" >> drivers/rekernel/Makefile
+
+      - name: Restore ccache
+        uses: actions/cache@v5
+        with:
+          path: ~/.ccache
+          key: ccache-${{ github.ref_name }}-fp-v3
+          restore-keys: ccache-fp-
+
+      - name: Build
+        run: |
+          export PATH="$(pwd)/toolchains/clang/bin:/usr/lib/ccache:$PATH"
+          export CCACHE_DIR=~/.ccache
+          ccache -M 8G
+          FEATURES=""
+          [ "$LZ4" = "true" ] && FEATURES="$FEATURES LZ4KD"
+          [ "$NET" = "true" ] && FEATURES="$FEATURES BBRv3 IPSet"
+          [ "$FUSE" = "true" ] && FEATURES="$FEATURES FUSE-guard"
+          export AK3_FEATURES="$FEATURES"
+          bash build.sh
+          cp ~/Fuxi-FolkPatch-*.zip ./ 2>/dev/null || true
+
+      - name: Verify
+        run: |
+          set -e
+          ls Fuxi-FolkPatch-*.zip > /dev/null
+          if [ "$LZ4" = "true" ]; then grep -q '^CONFIG_CRYPTO_LZ4KD=y$' out/.config; fi
+          if [ "$NET" = "true" ]; then grep -q '^CONFIG_IP_SET_MAX=65534$' out/.config; fi
+          echo "build checks passed"
+
+      - name: Publish
+        env:
+          TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          CHAT_ID: ${{ secrets.TELEGRAM_CHANNEL_ID }}
+        run: |
+          ZIP=$(ls Fuxi-FolkPatch-*.zip | head -1)
+          FP_VER=$(cat KernelPatch/fp_versioncode.txt 2>/dev/null || echo unknown)
+          KP_VER=$(cat KernelPatch/kpimg.version 2>/dev/null || echo unknown)
+          NL=$'\n'
+          NET_LINES=""; [ "$NET" = "true" ] && NET_LINES="${NL}✅ BBRv3 Enabled${NL}✅ IPSet Enabled"
+          LZ4_LINE=""; [ "$LZ4" = "true" ] && LZ4_LINE="${NL}✅ LZ4KD Enabled"
+          FUSE_LINE=""; [ "$FUSE" = "true" ] && FUSE_LINE="${NL}✅ FuseFixer Enabled"
+          CAPTION="✅ FolkPatch Kernel Build Completed${NL}✅ FolkPatch: ${FP_VER}${NL}✅ KernelPatch: ${KP_VER}${NL}✅ ReKernel-X: ${RKX_VER}${NL}✅ LZ4: 1.10${LZ4_LINE}${NET_LINES}${FUSE_LINE}${NL}Build: FolkPatch-${{ github.run_number }}"
+          if [ -n "$TOKEN" ] && [ -n "$CHAT_ID" ]; then
+            curl -s -F chat_id="$CHAT_ID" -F document=@"$ZIP" -F "caption=$CAPTION" \
+              "https://api.telegram.org/bot${TOKEN}/sendDocument" > /dev/null
+          fi
+          GH_TOKEN=${{ github.token }} gh release create "FolkPatch-Build-$(date -u '+%Y%m%d')-${{ github.run_number }}" "$ZIP" \
+            --repo ${{ github.repository }} --title "Build Kernel · FolkPatch #${{ github.run_number }}" --generate-notes

@@ -165,6 +165,14 @@ rm -rf out/AK3
 cp -r tools/AK3 out/
 cp out/arch/arm64/boot/Image out/AK3/Image
 cd out/AK3
+cat > kernel-info <<INFO
+build="$(date -u '+%Y-%m-%d %H:%M UTC')"
+root="${AK3_ROOT:-FolkPatch}"
+hook="${AK3_HOOK:-KernelPatch}"
+susfs="none"
+rekernel="${RKX_VER:-unknown}"
+features="${AK3_FEATURES:-}"
+INFO
 ZIPNAME="Fuxi-FolkPatch-$(date -u '+%Y%m%d-%H%M').zip"
 zip -r9 "$ZIPNAME" .
 find . -not -name "*.zip" -not -name "." -exec rm -rf {} + 2>/dev/null
