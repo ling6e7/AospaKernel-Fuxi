@@ -132,6 +132,10 @@ jobs:
             # trust the upstream FinaSU key as well as the second slot
             sed -i 's/{ 0x033b, "c371061b19d8c7d7d6133c6a9bafe198fa944e50c1b31c9d8daa8d7f1fc2d2d6", 0, "KernelSU" }/{ 0x033b, "c371061b19d8c7d7d6133c6a9bafe198fa944e50c1b31c9d8daa8d7f1fc2d2d6", APK_SIGN_FLAG_TRUSTED, "KernelSU" }/' KernelSU/kernel/manager/apk_sign.c
             grep -q 'APK_SIGN_FLAG_TRUSTED, "KernelSU"' KernelSU/kernel/manager/apk_sign.c
+            # Pin both release managers and accept real-world APK signing blocks
+            python3 .github/scripts/patch_finasu_sign.py KernelSU/kernel/manager/apk_sign.c
+            grep -q 'FinaSU-official' KernelSU/kernel/manager/apk_sign.c
+            grep -q 'FinaSU-fork' KernelSU/kernel/manager/apk_sign.c
           fi
           rm -f drivers/kernelsu && ln -sf ../KernelSU/kernel drivers/kernelsu
 
