@@ -31,6 +31,11 @@ on:
         required: false
         default: true
         type: boolean
+      make_boot_img:
+        description: 'Flashable boot.img'
+        required: false
+        default: true
+        type: boolean
   push:
     branches: [KernelSU-Branch]
 
@@ -61,12 +66,14 @@ jobs:
           echo "NET=${NET_IN:-true}" >> $GITHUB_ENV
           echo "FUSE=true" >> $GITHUB_ENV
           echo "RKX_BR=${RKX_IN:-main}" >> $GITHUB_ENV
+          echo "BOOTIMG=${BOOTIMG_IN:-true}" >> $GITHUB_ENV
         env:
           RM_IN: ${{ inputs.root_manager }}
           SUSFS_IN: ${{ inputs.with_susfs }}
           LZ4_IN: ${{ inputs.lz4kd }}
           NET_IN: ${{ inputs.net_enhance }}
           RKX_IN: ${{ inputs.rekernel_branch }}
+          BOOTIMG_IN: ${{ inputs.make_boot_img }}
 
       - name: Install dependencies
         run: |
@@ -278,6 +285,30 @@ jobs:
           zip -r9 "$ZIP" . > /dev/null
           mv "$ZIP" ../../
 
+      - name: Build boot image
+        if: env.BOOTIMG == 'true'
+        run: |
+          set -e
+          curl -sSL -o boot_template.img.gz \
+            "${{ github.server_url }}/${{ github.repository }}/releases/download/boot-template/boot_template.img.gz"
+          gunzip -f boot_template.img.gz
+          curl -sSL -o magisk.apk "https://github.com/topjohnwu/Magisk/releases/download/v27.0/Magisk-v27.0.apk"
+          unzip -o -q magisk.apk "lib/x86_64/libmagiskboot.so" -d mbtool
+          MB="$PWD/mbtool/lib/x86_64/libmagiskboot.so"
+          chmod +x "$MB"
+          mkdir -p bootwork
+          cp boot_template.img bootwork/
+          (
+            cd bootwork
+            "$MB" unpack boot_template.img
+            cp ../out/arch/arm64/boot/Image kernel
+            "$MB" repack boot_template.img boot-patched.img
+          )
+          OUT="Fuxi-$RM-boot-$(date -u '+%Y%m%d-%H%M').img"
+          cp bootwork/boot-patched.img "$OUT"
+          gzip -1 -f "$OUT"
+          ls -l "$OUT.gz"
+
       - name: Publish
         env:
           TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
@@ -294,5 +325,10 @@ jobs:
           CAPTION="✅ ${RM} Kernel Build Completed${NL}✅ ${RM}: ${RM_VER}${NL}✅ Hook: ${HOOK}${NL}✅ ReKernel-X: ${RKX_VER}${NL}✅ LZ4: 1.10${SUSFS_LINE}${LZ4_LINE}${BBR_LINE}${IPSET_LINE}${FUSE_LINE}${NL}Build: ${RM}-${{ github.run_number }}"
           [ -n "$TOKEN" ] && [ -n "$CHAT_ID" ] && curl -s -F chat_id="$CHAT_ID" -F document=@"$ZIP" -F "caption=$CAPTION" \
             "https://api.telegram.org/bot${TOKEN}/sendDocument" > /dev/null || echo "telegram skipped"
-          GH_TOKEN=${{ github.token }} gh release create "$RM-Build-$(date -u '+%Y%m%d')-${{ github.run_number }}" "$ZIP" \
+          TAG="$RM-Build-$(date -u '+%Y%m%d')-${{ github.run_number }}"
+          GH_TOKEN=${{ github.token }} gh release create "$TAG" "$ZIP" \
             --repo ${{ github.repository }} --title "Build Kernel · $RM #${{ github.run_number }}" --generate-notes
+          BOOTFILE=$(ls Fuxi-$RM-boot-*.img.gz 2>/dev/null | head -1)
+          if [ -n "$BOOTFILE" ]; then
+            GH_TOKEN=${{ github.token }} gh release upload "$TAG" "$BOOTFILE" --repo ${{ github.repository }} --clobber
+          fi
