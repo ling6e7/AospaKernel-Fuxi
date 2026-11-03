@@ -306,8 +306,7 @@ jobs:
           )
           OUT="Fuxi-$RM-boot-$(date -u '+%Y%m%d-%H%M').img"
           cp bootwork/boot-patched.img "$OUT"
-          gzip -1 -f "$OUT"
-          ls -l "$OUT.gz"
+          ls -lh "$OUT"
 
       - name: Publish
         env:
@@ -328,7 +327,7 @@ jobs:
           TAG="$RM-Build-$(date -u '+%Y%m%d')-${{ github.run_number }}"
           GH_TOKEN=${{ github.token }} gh release create "$TAG" "$ZIP" \
             --repo ${{ github.repository }} --title "Build Kernel · $RM #${{ github.run_number }}" --generate-notes
-          BOOTFILE=$(ls Fuxi-$RM-boot-*.img.gz 2>/dev/null | head -1)
+          BOOTFILE=$(ls Fuxi-$RM-boot-*.img 2>/dev/null | head -1)
           if [ -n "$BOOTFILE" ]; then
             GH_TOKEN=${{ github.token }} gh release upload "$TAG" "$BOOTFILE" --repo ${{ github.repository }} --clobber
           fi
