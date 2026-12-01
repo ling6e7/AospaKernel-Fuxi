@@ -1,43 +1,43 @@
-name: Build Kernel · KernelSU
-run-name: Build Kernel · KernelSU
+name: Build Kernel · ReSukiSU (Optimized)
+run-name: Build Kernel · ReSukiSU (Optimized)
 
 on:
   workflow_dispatch:
     inputs:
-      root_manager:
-        description: 'Root manager'
-        required: true
-        default: BakaSU
-        type: choice
-        options: [BakaSU, FinaSU]
+      resukisu_branch:
+        description: 'ReSukiSU branch'
+        required: false
+        default: main
+        type: string
       rekernel_branch:
-        description: 'ReKernel'
+        description: 'ReKernel-X branch'
         required: false
         default: main
         type: choice
         options: [upstream/main, upstream/v9.2, main, dev]
       with_susfs:
-        description: 'SUSFS'
+        description: 'Enable SUSFS (disables Tracepoint hook)'
         required: false
         default: true
         type: boolean
       lz4kd:
-        description: 'ZRAM LZ4KD'
+        description: 'Enable ZRAM LZ4KD (without locking comp_algorithm)'
         required: false
         default: true
         type: boolean
       net_enhance:
-        description: 'Network tweaks'
+        description: 'Enable BBRv3 & IPSet network tweaks'
         required: false
         default: true
         type: boolean
       make_boot_img:
-        description: 'Flashable boot.img'
+        description: 'Package uncompressed flashable boot.img'
         required: false
         default: true
         type: boolean
-  push:
-    branches: [KernelSU-Branch]
+  # 如需推送到 AospaFuxi-1 自动触发，可取消下方注释
+  # push:
+  #   branches: [AospaFuxi-1]
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
@@ -46,7 +46,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: kernel-${{ github.ref }}
+  group: kernel-resukisu-opt-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -60,7 +60,8 @@ jobs:
 
       - name: Resolve inputs
         run: |
-          echo "RM=${RM_IN:-BakaSU}" >> $GITHUB_ENV
+          echo "RM=ReSukiSU" >> $GITHUB_ENV
+          echo "RSK_BR=${RSK_IN:-main}" >> $GITHUB_ENV
           echo "SUSFS=${SUSFS_IN:-true}" >> $GITHUB_ENV
           echo "LZ4=${LZ4_IN:-true}" >> $GITHUB_ENV
           echo "NET=${NET_IN:-true}" >> $GITHUB_ENV
@@ -68,7 +69,7 @@ jobs:
           echo "RKX_BR=${RKX_IN:-main}" >> $GITHUB_ENV
           echo "BOOTIMG=${BOOTIMG_IN:-true}" >> $GITHUB_ENV
         env:
-          RM_IN: ${{ inputs.root_manager }}
+          RSK_IN: ${{ inputs.resukisu_branch }}
           SUSFS_IN: ${{ inputs.with_susfs }}
           LZ4_IN: ${{ inputs.lz4kd }}
           NET_IN: ${{ inputs.net_enhance }}
@@ -94,11 +95,11 @@ jobs:
           if [ "$FUSE" = "true" ]; then
             patch -p1 --forward < $P/fuse-reject-ignorable.patch
           fi
+          # 仅启用 LZ4KD 压缩器支持，不打入 zram-force-default-comp.patch（不锁定 ZRAM 压缩算法）
           if [ "$LZ4" = "true" ]; then
             patch -p1 --forward --fuzz=3 < $P/lz4kd-core.patch
             patch -p1 --forward < $P/zram-def-comp-lz4kd.patch
             patch -p1 --forward < $P/zram-backends-lz4kd.patch
-            patch -p1 --forward < $P/zram-force-default-comp.patch
           fi
           if [ "$NET" = "true" ]; then
             curl -sSLO https://raw.githubusercontent.com/WildKernels/kernel_patches/main/common/bbrv3/0001-net-tcp-backport-BBRv3-to-android13-5.15.patch
@@ -107,40 +108,17 @@ jobs:
             echo "BBR3=1" >> $GITHUB_ENV
           fi
 
-      - name: Setup root manager
+      - name: Setup ReSukiSU
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -e
           rm -rf KernelSU
-          if [ "$RM" = "BakaSU" ]; then
-            git clone --depth=1 https://github.com/Baka-SU/BakaSU.git KernelSU
-            C=$(curl -s -H "Authorization: Bearer $GH_TOKEN" -D - -o /dev/null "https://api.github.com/repos/Baka-SU/BakaSU/commits?per_page=1" | grep -o 'page=[0-9]*>; rel="last"' | grep -o '[0-9]*' || true)
-            echo "RM_VER=$((30000 + ${C:-0} + 700))" >> $GITHUB_ENV
-          else
-            REF=$(curl -s -H "Authorization: Bearer $GH_TOKEN" https://api.github.com/repos/LyraVoid/FinaSU/releases/latest | jq -r '.tag_name // empty')
-            [ -z "$REF" ] && REF=master
-            echo "FinaSU ref: $REF"
-            git clone --depth=1 -b "$REF" https://github.com/LyraVoid/FinaSU.git KernelSU
-            C=$(curl -s -H "Authorization: Bearer $GH_TOKEN" -D - -o /dev/null "https://api.github.com/repos/LyraVoid/FinaSU/commits?sha=${REF}&per_page=1" | grep -o 'page=[0-9]*>; rel="last"' | grep -o '[0-9]*' || true)
-            echo "RM_VER=$((30000 + ${C:-0}))" >> $GITHUB_ENV
-            if [ -n "${{ secrets.FINA_CERT_SIZE }}" ]; then
-              echo "CERT_SIZE=${{ secrets.FINA_CERT_SIZE }}" >> $GITHUB_ENV
-              echo "CERT_HASH=${{ secrets.FINA_CERT_HASH }}" >> $GITHUB_ENV
-              echo "manager cert: pinned ${{ secrets.FINA_CERT_SIZE }}"
-            else
-              URL=$(curl -s -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/LyraVoid/FinaSU/releases/tags/${REF}" | jq -r '.assets[]? | select(.name|endswith(".apk")) | .browser_download_url' | head -1)
-              if [ -n "$URL" ]; then
-                curl -sL "$URL" -o /tmp/manager.apk
-                CERT=$(python3 .github/scripts/finasu_cert.py /tmp/manager.apk || true)
-                [ -n "$CERT" ] && { echo "CERT_SIZE=$(echo $CERT | cut -d' ' -f1)" >> $GITHUB_ENV; echo "CERT_HASH=$(echo $CERT | cut -d' ' -f2)" >> $GITHUB_ENV; echo "manager cert: $CERT"; }
-              fi
-            fi
-            # Pin both release managers and accept real-world APK signing blocks
-            python3 .github/scripts/patch_finasu_sign.py KernelSU/kernel/manager/apk_sign.c
-            grep -q 'FinaSU-official' KernelSU/kernel/manager/apk_sign.c
-            grep -q 'FinaSU-fork' KernelSU/kernel/manager/apk_sign.c
-          fi
+          git clone --depth=1 -b "$RSK_BR" https://github.com/ReSukiSU/ReSukiSU.git KernelSU
+          C=$(curl -s -H "Authorization: Bearer $GH_TOKEN" -D - -o /dev/null \
+            "https://api.github.com/repos/ReSukiSU/ReSukiSU/commits?sha=${RSK_BR}&per_page=1" \
+            | grep -o 'page=[0-9]*>; rel="last"' | grep -o '[0-9]*' || true)
+          echo "RM_VER=$((10000 + ${C:-0} + 200))" >> $GITHUB_ENV
           rm -f drivers/kernelsu && ln -sf ../KernelSU/kernel drivers/kernelsu
 
       - name: Setup ReKernel
@@ -151,7 +129,9 @@ jobs:
           mkdir -p drivers/rekernel
           cp -f Re-Kernel/LKM-Source/rkx*.c Re-Kernel/LKM-Source/rkx*.h drivers/rekernel/
           VER=$(cd Re-Kernel && git rev-parse --short HEAD)
-          [ "$RKX_BR" = "main" ] && VER=$(curl -sL -H "Authorization: Bearer $GH_TOKEN" https://api.github.com/repos/myflavor/ReKernel-X/tags | grep -oP '"name":\s*"\K[^"]+' | head -1)
+          [ "$RKX_BR" = "main" ] && VER=$(curl -sL -H "Authorization: Bearer $GH_TOKEN" \
+            https://api.github.com/repos/myflavor/ReKernel-X/tags \
+            | grep -oP '"name":\s*"\K[^"]+' | head -1)
           echo "RKX_VER=${VER:-unknown}" >> $GITHUB_ENV
           sed 's/obj-m/obj-$(CONFIG_REKERNEL)/' Re-Kernel/LKM-Source/Makefile > drivers/rekernel/Makefile
           echo "ccflags-y += -DRKX_VERSION=\\\"r${VER}\\\"" >> drivers/rekernel/Makefile
@@ -178,13 +158,25 @@ jobs:
           set -e
           D=arch/arm64/configs/fuxi_defconfig
           set_kv() {
-            grep -q "^$1=" $D && sed -i "s|^$1=.*|$1=$2|" $D || echo "$1=$2" >> $D
+            grep -q "^$1=" "$D" && sed -i "s|^$1=.*|$1=$2|" "$D" || echo "$1=$2" >> "$D"
           }
+          unset_k() {
+            sed -i "/^$1=/d; /^# $1 is not set$/d" "$D"
+            echo "# $1 is not set" >> "$D"
+          }
+
+          # ReSukiSU 基础配置
+          set_kv CONFIG_KSU y
+          set_kv CONFIG_KSU_MULTI_MANAGER_SUPPORT y
+
+          # LZ4KD（不锁定默认压缩算法，系统或脚本可自由切换）
           if [ "$LZ4" = "true" ]; then
             set_kv CONFIG_CRYPTO_LZ4KD y
-            sed -i '/^CONFIG_ZRAM_DEF_COMP_[A-Z0-9]*=y$/d' $D
-            echo 'CONFIG_ZRAM_DEF_COMP_LZ4KD=y' >> $D
+            sed -i '/^CONFIG_ZRAM_DEF_COMP_[A-Z0-9]*=y$/d' "$D"
+            echo 'CONFIG_ZRAM_DEF_COMP_LZ4KD=y' >> "$D"
           fi
+
+          # 网络增强
           if [ "$NET" = "true" ]; then
             for c in IP_SET IP_SET_BITMAP_IP IP_SET_BITMAP_IPMAC IP_SET_BITMAP_PORT \
               IP_SET_HASH_IP IP_SET_HASH_IPMARK IP_SET_HASH_IPPORT IP_SET_HASH_IPPORTIP \
@@ -206,46 +198,84 @@ jobs:
               set_kv CONFIG_DEFAULT_TCP_CONG '"bbr"'
             fi
           fi
+
+          # SUSFS / Hook 模式
           if [ "$SUSFS" = "true" ]; then
+            unset_k CONFIG_KSU_TRACEPOINT_HOOK
             set_kv CONFIG_KSU_SUSFS y
-            if [ "$RM" = "BakaSU" ]; then
-              sed -i '/^CONFIG_KSU_TRACEPOINT_HOOK=/d' $D
-              echo '# CONFIG_KSU_TRACEPOINT_HOOK is not set' >> $D
-            else
-              sed -i '/^CONFIG_KSU_HOOK_TRACEPOINT=/d' $D
-              echo '# CONFIG_KSU_HOOK_TRACEPOINT is not set' >> $D
-              set_kv CONFIG_KSU_HOOK_SUSFS_INLINE y
-            fi
             for c in SUS_PATH SUS_MOUNT SUS_KSTAT SPOOF_UNAME ENABLE_LOG HIDE_KSU_SUSFS_SYMBOLS \
               SPOOF_CMDLINE_OR_BOOTCONFIG OPEN_REDIRECT SUS_MAP; do
               set_kv CONFIG_KSU_SUSFS_$c y
             done
+          else
+            set_kv CONFIG_KSU_TRACEPOINT_HOOK y
+            unset_k CONFIG_KSU_SUSFS
           fi
+
+          # --- 自定义优化项 ---
+          # 1. 高收益低风险：关闭内存分配/释放强制清零与残留调试、追踪开销
+          for c in INIT_ON_ALLOC_DEFAULT_ON INIT_ON_FREE_DEFAULT_ON \
+            KSU_DEBUG SCHEDSTATS PAGE_OWNER PAGE_PINNER \
+            KUNIT KUNIT_DEBUGFS HIST_TRIGGERS TRACE_MMIO_ACCESS \
+            ANDROID_DEBUG_SYMBOLS INTERCONNECT_QCOM_DEBUG \
+            SOFTLOCKUP_DETECTOR WQ_WATCHDOG; do
+            unset_k CONFIG_$c
+          done
+
+          # 2. 针对骁龙 8 Gen 2 (Fuxi) 单机精简
+          set_kv CONFIG_NR_CPUS 8
+          unset_k CONFIG_ARCH_SUNXI
+          unset_k CONFIG_ARCH_HISI
+
+          # 3. 关闭 Oops 立即触发 Panic 重启
+          unset_k CONFIG_PANIC_ON_OOPS
 
       - name: Restore ccache
         uses: actions/cache@v5
         with:
           path: ~/.ccache
-          key: ccache-${{ github.ref_name }}-${{ env.RM }}-v3
-          restore-keys: ccache-
+          key: ccache-${{ github.ref_name }}-ReSukiSU-opt-v1
+          restore-keys: ccache-${{ github.ref_name }}-ReSukiSU-
 
       - name: Build
         run: |
+          set -e
           export ARCH=arm64 SUBARCH=arm64 CCACHE_DIR=~/.ccache
           export PATH="$(pwd)/toolchains/clang/bin:/usr/lib/ccache:$PATH"
           ccache -M 8G
           make LLVM=1 LLVM_IAS=1 O=out LOCALVERSION=-AOSPA-BY@Samrtin fuxi_defconfig -j$(nproc)
+
+          # 通过 scripts/config 再次确保优化选项生效，再用 olddefconfig 同步依赖
+          scripts/config --file out/.config \
+            --enable KSU \
+            --enable KSU_MULTI_MANAGER_SUPPORT \
+            --disable INIT_ON_ALLOC_DEFAULT_ON \
+            --disable INIT_ON_FREE_DEFAULT_ON \
+            --disable KSU_DEBUG \
+            --disable SCHEDSTATS \
+            --disable PAGE_OWNER \
+            --disable PAGE_PINNER \
+            --disable KUNIT \
+            --disable KUNIT_DEBUGFS \
+            --disable HIST_TRIGGERS \
+            --disable TRACE_MMIO_ACCESS \
+            --disable ANDROID_DEBUG_SYMBOLS \
+            --disable INTERCONNECT_QCOM_DEBUG \
+            --disable SOFTLOCKUP_DETECTOR \
+            --disable WQ_WATCHDOG \
+            --set-val NR_CPUS 8 \
+            --disable ARCH_SUNXI \
+            --disable ARCH_HISI \
+            --disable PANIC_ON_OOPS
+
+          if [ "$SUSFS" = "true" ]; then
+            scripts/config --file out/.config --disable KSU_TRACEPOINT_HOOK --enable KSU_SUSFS
+          else
+            scripts/config --file out/.config --enable KSU_TRACEPOINT_HOOK --disable KSU_SUSFS
+          fi
+
           make LLVM=1 LLVM_IAS=1 O=out olddefconfig
-          if [ "$RM" = "BakaSU" ]; then
-            if [ "$SUSFS" = "true" ]; then scripts/config --file out/.config --disable KSU_TRACEPOINT_HOOK --enable KSU_SUSFS; fi
-            scripts/config --file out/.config --set-str KSU_FULL_NAME_FORMAT "%TAG_NAME%-Samrtin@%REPO_NAME%"
-          fi
-          EXTRA=""
-          if [ "$RM" = "FinaSU" ]; then
-            EXTRA="KSU_REQUIRE_PREINIT=1 KSU_SECOND_SIGNATURE_RELEASE=1"
-            [ -n "${CERT_SIZE:-}" ] && EXTRA="$EXTRA KSU_EXPECTED_SIZE2=$CERT_SIZE KSU_EXPECTED_HASH2=$CERT_HASH"
-          fi
-          make LLVM=1 LLVM_IAS=1 O=out LOCALVERSION=-AOSPA-BY@Samrtin $EXTRA Image -j$(nproc) 2>&1 | tee out/build.log
+          make LLVM=1 LLVM_IAS=1 O=out LOCALVERSION=-AOSPA-BY@Samrtin Image -j$(nproc) 2>&1 | tee out/build.log
 
       - name: Verify
         run: |
@@ -253,20 +283,27 @@ jobs:
           grep -q '^CONFIG_KSU=y$' out/.config
           if [ "$SUSFS" = "true" ]; then
             grep -q '^CONFIG_KSU_SUSFS=y$' out/.config
-            if [ "$RM" = "FinaSU" ]; then
-              grep -q '^CONFIG_KSU_HOOK_SUSFS_INLINE=y$' out/.config
-              ! grep -q '^CONFIG_KSU_HOOK_TRACEPOINT=y$' out/.config
-            fi
+            ! grep -q '^CONFIG_KSU_TRACEPOINT_HOOK=y$' out/.config
           fi
-          if [ "$RM" = "FinaSU" ]; then grep -q 'Manager signature size2' out/build.log; fi
-          if [ "$LZ4" = "true" ]; then grep -q '^CONFIG_CRYPTO_LZ4KD=y$' out/.config; fi
-          echo "config checks passed"
+          if [ "$LZ4" = "true" ]; then
+            grep -q '^CONFIG_CRYPTO_LZ4KD=y$' out/.config
+          fi
+          # 校验关键优化配置是否真正生效
+          grep -q '^CONFIG_NR_CPUS=8$' out/.config
+          for c in INIT_ON_ALLOC_DEFAULT_ON PANIC_ON_OOPS KSU_DEBUG \
+            SCHEDSTATS PAGE_OWNER ARCH_SUNXI ARCH_HISI; do
+            if grep -q "^CONFIG_${c}=y$" out/.config; then
+              echo "ERROR: CONFIG_${c} is still enabled!" >&2
+              exit 1
+            fi
+          done
+          echo "All config & optimization checks passed"
 
       - name: Package
         run: |
-          HOOK=$( [ "$SUSFS" = "true" ] && { [ "$RM" = "BakaSU" ] && echo linehook || echo "SUSFS Inline"; } || echo tracepoint )
-          FEATURES=""
-          [ "$LZ4" = "true" ] && FEATURES="$FEATURES LZ4KD"
+          HOOK=$( [ "$SUSFS" = "true" ] && echo "linehook (SUSFS)" || echo "tracepoint" )
+          FEATURES="Opt-Fuxi"
+          [ "$LZ4" = "true" ] && FEATURES="$FEATURES LZ4KD(unlocked)"
           [ "$NET" = "true" ] && FEATURES="$FEATURES BBRv3 IPSet"
           [ "$FUSE" = "true" ] && FEATURES="$FEATURES FUSE-guard"
           rm -rf out/AK3
@@ -281,7 +318,7 @@ jobs:
             echo "features=\"$(echo $FEATURES)\""
           } > out/AK3/kernel-info
           cd out/AK3
-          ZIP="Fuxi-$RM-$(date -u '+%Y%m%d-%H%M').zip"
+          ZIP="Fuxi-$RM-Opt-$(date -u '+%Y%m%d-%H%M').zip"
           zip -r9 "$ZIP" . > /dev/null
           mv "$ZIP" ../../
 
@@ -289,8 +326,11 @@ jobs:
         if: env.BOOTIMG == 'true'
         run: |
           set -e
-          curl -sSL -o boot_template.img.gz \
-            "${{ github.server_url }}/${{ github.repository }}/releases/download/boot-template/boot_template.img.gz"
+          # 优先从当前仓库下载 boot-template，不存在时回退至上游仓库
+          curl -fsSL -o boot_template.img.gz \
+            "${{ github.server_url }}/${{ github.repository }}/releases/download/boot-template/boot_template.img.gz" || \
+          curl -fsSL -o boot_template.img.gz \
+            "https://github.com/SamrtinSinale/AOSPA-Fuxi/releases/download/boot-template/boot_template.img.gz"
           gunzip -f boot_template.img.gz
           curl -sSL -o magisk.apk "https://github.com/topjohnwu/Magisk/releases/download/v27.0/Magisk-v27.0.apk"
           unzip -o -q magisk.apk "lib/x86_64/libmagiskboot.so" -d mbtool
@@ -304,7 +344,7 @@ jobs:
             cp ../out/arch/arm64/boot/Image kernel
             "$MB" repack boot_template.img boot-patched.img
           )
-          OUT="Fuxi-$RM-boot-$(date -u '+%Y%m%d-%H%M').img"
+          OUT="Fuxi-$RM-Opt-boot-$(date -u '+%Y%m%d-%H%M').img"
           cp bootwork/boot-patched.img "$OUT"
           ls -lh "$OUT"
 
@@ -313,21 +353,21 @@ jobs:
           TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           CHAT_ID: ${{ secrets.TELEGRAM_CHANNEL_ID }}
         run: |
-          ZIP=$(ls Fuxi-$RM-*.zip | head -1)
+          ZIP=$(ls Fuxi-$RM-Opt-*.zip | head -1)
           NL=$'\n'
           SUSFS_LINE=""; [ "$SUSFS" = "true" ] && SUSFS_LINE="${NL}✅ SUSFS: ${SUSFS_VER}"
-          LZ4_LINE=""; [ "$LZ4" = "true" ] && LZ4_LINE="${NL}✅ LZ4KD Enabled"
+          LZ4_LINE=""; [ "$LZ4" = "true" ] && LZ4_LINE="${NL}✅ LZ4KD Enabled (Unlocked)"
           BBR_LINE=""; [ "$NET" = "true" ] && BBR_LINE="${NL}✅ BBRv3 Enabled"
           IPSET_LINE=""; [ "$NET" = "true" ] && IPSET_LINE="${NL}✅ IPSet Enabled"
           FUSE_LINE=""; [ "$FUSE" = "true" ] && FUSE_LINE="${NL}✅ FuseFixer Enabled"
-          HOOK=$( [ "$SUSFS" = "true" ] && { [ "$RM" = "BakaSU" ] && echo linehook || echo "SUSFS Inline"; } || echo tracepoint )
-          CAPTION="✅ ${RM} Kernel Build Completed${NL}✅ ${RM}: ${RM_VER}${NL}✅ Hook: ${HOOK}${NL}✅ ReKernel-X: ${RKX_VER}${NL}✅ LZ4: 1.10${SUSFS_LINE}${LZ4_LINE}${BBR_LINE}${IPSET_LINE}${FUSE_LINE}${NL}Build: ${RM}-${{ github.run_number }}"
+          HOOK=$( [ "$SUSFS" = "true" ] && echo "linehook (SUSFS)" || echo "tracepoint" )
+          CAPTION="✅ ${RM} Optimized Kernel Build${NL}✅ ${RM}: ${RM_VER}${NL}✅ Hook: ${HOOK}${NL}✅ ReKernel-X: ${RKX_VER}${NL}✅ Tweaks: No-Debug / NR_CPUS=8 / No-PanicOnOops${SUSFS_LINE}${LZ4_LINE}${BBR_LINE}${IPSET_LINE}${FUSE_LINE}${NL}Build: ${RM}-Opt-${{ github.run_number }}"
           [ -n "$TOKEN" ] && [ -n "$CHAT_ID" ] && curl -s -F chat_id="$CHAT_ID" -F document=@"$ZIP" -F "caption=$CAPTION" \
             "https://api.telegram.org/bot${TOKEN}/sendDocument" > /dev/null || echo "telegram skipped"
-          TAG="$RM-Build-$(date -u '+%Y%m%d')-${{ github.run_number }}"
+          TAG="$RM-Opt-$(date -u '+%Y%m%d')-${{ github.run_number }}"
           GH_TOKEN=${{ github.token }} gh release create "$TAG" "$ZIP" \
-            --repo ${{ github.repository }} --title "Build Kernel · $RM #${{ github.run_number }}" --generate-notes
-          BOOTFILE=$(ls Fuxi-$RM-boot-*.img 2>/dev/null | head -1)
+            --repo ${{ github.repository }} --title "Build Kernel · $RM (Optimized) #${{ github.run_number }}" --generate-notes
+          BOOTFILE=$(ls Fuxi-$RM-Opt-boot-*.img 2>/dev/null | head -1)
           if [ -n "$BOOTFILE" ]; then
             GH_TOKEN=${{ github.token }} gh release upload "$TAG" "$BOOTFILE" --repo ${{ github.repository }} --clobber
           fi
