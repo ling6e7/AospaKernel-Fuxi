@@ -230,6 +230,10 @@ jobs:
           # 3. 关闭 Oops 立即触发 Panic 重启
           unset_k CONFIG_PANIC_ON_OOPS
 
+          # 4. 保留必要基础配置：避免关闭 PAGE_OWNER/SOFTLOCKUP_DETECTOR 后连带关闭 DEBUG_FS/DETECT_HUNG_TASK 导致编译失败
+          set_kv CONFIG_DEBUG_FS y
+          set_kv CONFIG_DETECT_HUNG_TASK y
+
       - name: Restore ccache
         uses: actions/cache@v5
         with:
@@ -239,7 +243,7 @@ jobs:
 
       - name: Build
         run: |
-          set -e
+          set -eo pipefail
           export ARCH=arm64 SUBARCH=arm64 CCACHE_DIR=~/.ccache
           export PATH="$(pwd)/toolchains/clang/bin:/usr/lib/ccache:$PATH"
           ccache -M 8G
@@ -249,6 +253,8 @@ jobs:
           scripts/config --file out/.config \
             --enable KSU \
             --enable KSU_MULTI_MANAGER_SUPPORT \
+            --enable DEBUG_FS \
+            --enable DETECT_HUNG_TASK \
             --disable INIT_ON_ALLOC_DEFAULT_ON \
             --disable INIT_ON_FREE_DEFAULT_ON \
             --disable KSU_DEBUG \
@@ -280,6 +286,9 @@ jobs:
       - name: Verify
         run: |
           set -e
+          test -s out/arch/arm64/boot/Image
+          grep -q '^CONFIG_DEBUG_FS=y$' out/.config
+          grep -q '^CONFIG_DETECT_HUNG_TASK=y$' out/.config
           grep -q '^CONFIG_KSU=y$' out/.config
           if [ "$SUSFS" = "true" ]; then
             grep -q '^CONFIG_KSU_SUSFS=y$' out/.config
@@ -326,11 +335,14 @@ jobs:
         if: env.BOOTIMG == 'true'
         run: |
           set -e
-          # 优先从当前仓库下载 boot-template，不存在时回退至上游仓库
-          curl -fsSL -o boot_template.img.gz \
-            "${{ github.server_url }}/${{ github.repository }}/releases/download/boot-template/boot_template.img.gz" || \
-          curl -fsSL -o boot_template.img.gz \
-            "https://github.com/SamrtinSinale/AOSPA-Fuxi/releases/download/boot-template/boot_template.img.gz"
+          # 优先从当前仓库下载 boot-template，不存在时回退至上游仓库；若均不可用则跳过 boot.img 打包
+          if ! (curl -fsSL -o boot_template.img.gz \
+              "${{ github.server_url }}/${{ github.repository }}/releases/download/boot-template/boot_template.img.gz" || \
+            curl -fsSL -o boot_template.img.gz \
+              "https://github.com/SamrtinSinale/AOSPA-Fuxi/releases/download/boot-template/boot_template.img.gz"); then
+            echo "::warning::boot_template.img.gz not found in current or upstream releases; skipping boot.img repack"
+            exit 0
+          fi
           gunzip -f boot_template.img.gz
           curl -sSL -o magisk.apk "https://github.com/topjohnwu/Magisk/releases/download/v27.0/Magisk-v27.0.apk"
           unzip -o -q magisk.apk "lib/x86_64/libmagiskboot.so" -d mbtool
