@@ -150,7 +150,13 @@ jobs:
             sed -i 's|#include <linux/mnt_idmapping.h>|#include <linux/mnt_idmapping.h>\n#ifdef CONFIG_KSU_SUSFS\n#include <linux/susfs_def.h>\n#endif // CONFIG_KSU_SUSFS|' fs/namespace.c
           grep -q 'extern bool susfs_is_current_ksu_domain' fs/namespace.c || \
             sed -i 's|^#include "internal.h"$|#include "internal.h"\n\n#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT\nextern bool susfs_is_current_ksu_domain(void);\nextern struct static_key_true susfs_is_sdcard_android_data_not_decrypted;\n\n#define CL_COPY_MNT_NS BIT(25) /* used by copy_mnt_ns() */\n#endif|' fs/namespace.c
-          find . -name '*.rej' -not -path './susfs4ksu/*' -delete
+          REJ_FILES=$(find . -name '*.rej' -not -path './susfs4ksu/*' | sort)
+          if [ -n "$REJ_FILES" ]; then
+            echo "SUSFS patch rejected hunks found:"
+            echo "$REJ_FILES"
+            echo "::warning::SUSFS patch produced .rej file(s): $(echo "$REJ_FILES" | tr '\n' ' ' | sed 's/ *$//')"
+            find . -name '*.rej' -not -path './susfs4ksu/*' -delete
+          fi
           grep -q 'define CL_COPY_MNT_NS' fs/namespace.c
 
       - name: Configure defconfig
@@ -203,10 +209,11 @@ jobs:
           if [ "$SUSFS" = "true" ]; then
             unset_k CONFIG_KSU_TRACEPOINT_HOOK
             set_kv CONFIG_KSU_SUSFS y
-            for c in SUS_PATH SUS_MOUNT SUS_KSTAT SPOOF_UNAME ENABLE_LOG HIDE_KSU_SUSFS_SYMBOLS \
+            for c in SUS_PATH SUS_MOUNT SUS_KSTAT SPOOF_UNAME HIDE_KSU_SUSFS_SYMBOLS \
               SPOOF_CMDLINE_OR_BOOTCONFIG OPEN_REDIRECT SUS_MAP; do
               set_kv CONFIG_KSU_SUSFS_$c y
             done
+            unset_k CONFIG_KSU_SUSFS_ENABLE_LOG
           else
             set_kv CONFIG_KSU_TRACEPOINT_HOOK y
             unset_k CONFIG_KSU_SUSFS
@@ -275,13 +282,14 @@ jobs:
             --disable PANIC_ON_OOPS
 
           if [ "$SUSFS" = "true" ]; then
-            scripts/config --file out/.config --disable KSU_TRACEPOINT_HOOK --enable KSU_SUSFS
+            scripts/config --file out/.config --disable KSU_TRACEPOINT_HOOK --enable KSU_SUSFS --disable KSU_SUSFS_ENABLE_LOG
           else
             scripts/config --file out/.config --enable KSU_TRACEPOINT_HOOK --disable KSU_SUSFS
           fi
 
           make LLVM=1 LLVM_IAS=1 O=out olddefconfig
-          make LLVM=1 LLVM_IAS=1 O=out LOCALVERSION=-AOSPA-BY@Samrtin Image -j$(nproc) 2>&1 | tee out/build.log
+          make LLVM=1 LLVM_IAS=1 CC="ccache clang" O=out LOCALVERSION=-AOSPA-BY@Samrtin Image -j$(nproc) 2>&1 | tee out/build.log
+          ccache -s
 
       - name: Verify
         run: |
@@ -293,15 +301,18 @@ jobs:
           if [ "$SUSFS" = "true" ]; then
             grep -q '^CONFIG_KSU_SUSFS=y$' out/.config
             ! grep -q '^CONFIG_KSU_TRACEPOINT_HOOK=y$' out/.config
+            ! grep -q '^CONFIG_KSU_SUSFS_ENABLE_LOG=y$' out/.config
           fi
           if [ "$LZ4" = "true" ]; then
             grep -q '^CONFIG_CRYPTO_LZ4KD=y$' out/.config
           fi
           # 校验关键优化配置是否真正生效
           grep -q '^CONFIG_NR_CPUS=8$' out/.config
-          for c in INIT_ON_ALLOC_DEFAULT_ON PANIC_ON_OOPS KSU_DEBUG \
-            SCHEDSTATS PAGE_OWNER ARCH_SUNXI ARCH_HISI; do
-            if grep -q "^CONFIG_${c}=y$" out/.config; then
+          for c in INIT_ON_ALLOC_DEFAULT_ON INIT_ON_FREE_DEFAULT_ON PANIC_ON_OOPS KSU_DEBUG \
+            SCHEDSTATS PAGE_OWNER PAGE_PINNER KUNIT KUNIT_DEBUGFS HIST_TRIGGERS \
+            TRACE_MMIO_ACCESS ANDROID_DEBUG_SYMBOLS INTERCONNECT_QCOM_DEBUG \
+            SOFTLOCKUP_DETECTOR WQ_WATCHDOG ARCH_SUNXI ARCH_HISI; do
+            if grep -Eq "^CONFIG_${c}=[ym]$" out/.config; then
               echo "ERROR: CONFIG_${c} is still enabled!" >&2
               exit 1
             fi
