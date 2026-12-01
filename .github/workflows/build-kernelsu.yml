@@ -145,6 +145,19 @@ jobs:
           cp susfs4ksu/kernel_patches/50_add_susfs_in_gki-android13-5.15.patch ./
           cp -r susfs4ksu/kernel_patches/fs/* ./fs/
           cp -r susfs4ksu/kernel_patches/include/* ./include/
+          # 兼容上游 susfs4ksu：关闭 CONFIG_KSU_SUSFS_ENABLE_LOG 时在 #else 分支补齐 SUSFS_LOGI_RL / SUSFS_LOGE_RL 空宏
+          python3 -c '
+          import re
+          p = "fs/susfs.c"
+          s = open(p).read()
+          m = re.search(r"(#ifdef CONFIG_KSU_SUSFS_ENABLE_LOG\b.*?#else\b)(.*?)(#endif\b)", s, re.S)
+          assert m, "ENABLE_LOG block not found in fs/susfs.c"
+          else_body = m.group(2)
+          add = "".join(f"#define {name}(fmt, ...)\n" for name in ("SUSFS_LOGI_RL", "SUSFS_LOGE_RL") if name not in else_body)
+          if add:
+              open(p, "w").write(s[:m.start(3)] + add + s[m.start(3):])
+          '
+          [ "$(grep -c '^#define SUSFS_LOGI_RL' fs/susfs.c)" -ge 2 ]
           patch -p1 --fuzz=3 --forward < 50_add_susfs_in_gki-android13-5.15.patch || true
           grep -q 'include <linux/susfs_def.h>' fs/namespace.c || \
             sed -i 's|#include <linux/mnt_idmapping.h>|#include <linux/mnt_idmapping.h>\n#ifdef CONFIG_KSU_SUSFS\n#include <linux/susfs_def.h>\n#endif // CONFIG_KSU_SUSFS|' fs/namespace.c
