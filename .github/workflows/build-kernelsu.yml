@@ -98,7 +98,6 @@ jobs:
             patch -p1 --forward --fuzz=3 < $P/lz4kd-core.patch
             patch -p1 --forward < $P/zram-def-comp-lz4kd.patch
             patch -p1 --forward < $P/zram-backends-lz4kd.patch
-            patch -p1 --forward < $P/zram-force-default-comp.patch
           fi
           if [ "$NET" = "true" ]; then
             curl -sSLO https://raw.githubusercontent.com/WildKernels/kernel_patches/main/common/bbrv3/0001-net-tcp-backport-BBRv3-to-android13-5.15.patch
@@ -165,12 +164,31 @@ jobs:
           cp susfs4ksu/kernel_patches/50_add_susfs_in_gki-android13-5.15.patch ./
           cp -r susfs4ksu/kernel_patches/fs/* ./fs/
           cp -r susfs4ksu/kernel_patches/include/* ./include/
+          # 兼容上游 susfs4ksu：关闭 CONFIG_KSU_SUSFS_ENABLE_LOG 时在 #else 分支补齐 SUSFS_LOGI_RL / SUSFS_LOGE_RL 空宏
+          python3 -c '
+          import re
+          p = "fs/susfs.c"
+          s = open(p).read()
+          m = re.search(r"(#ifdef CONFIG_KSU_SUSFS_ENABLE_LOG\b.*?#else\b)(.*?)(#endif\b)", s, re.S)
+          assert m, "ENABLE_LOG block not found in fs/susfs.c"
+          else_body = m.group(2)
+          add = "".join(f"#define {name}(fmt, ...)\n" for name in ("SUSFS_LOGI_RL", "SUSFS_LOGE_RL") if name not in else_body)
+          if add:
+              open(p, "w").write(s[:m.start(3)] + add + s[m.start(3):])
+          '
+          [ "$(grep -c '^#define SUSFS_LOGI_RL' fs/susfs.c)" -ge 2 ]
           patch -p1 --fuzz=3 --forward < 50_add_susfs_in_gki-android13-5.15.patch || true
           grep -q 'include <linux/susfs_def.h>' fs/namespace.c || \
             sed -i 's|#include <linux/mnt_idmapping.h>|#include <linux/mnt_idmapping.h>\n#ifdef CONFIG_KSU_SUSFS\n#include <linux/susfs_def.h>\n#endif // CONFIG_KSU_SUSFS|' fs/namespace.c
           grep -q 'extern bool susfs_is_current_ksu_domain' fs/namespace.c || \
             sed -i 's|^#include "internal.h"$|#include "internal.h"\n\n#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT\nextern bool susfs_is_current_ksu_domain(void);\nextern struct static_key_true susfs_is_sdcard_android_data_not_decrypted;\n\n#define CL_COPY_MNT_NS BIT(25) /* used by copy_mnt_ns() */\n#endif|' fs/namespace.c
-          find . -name '*.rej' -not -path './susfs4ksu/*' -delete
+          REJ_FILES=$(find . -name '*.rej' -not -path './susfs4ksu/*' | sort)
+          if [ -n "$REJ_FILES" ]; then
+            echo "SUSFS patch rejected hunks found:"
+            echo "$REJ_FILES"
+            echo "::warning::SUSFS patch produced .rej file(s): $(echo "$REJ_FILES" | tr '\n' ' ' | sed 's/ *$//')"
+            find . -name '*.rej' -not -path './susfs4ksu/*' -delete
+          fi
           grep -q 'define CL_COPY_MNT_NS' fs/namespace.c
 
       - name: Configure defconfig
@@ -179,6 +197,10 @@ jobs:
           D=arch/arm64/configs/fuxi_defconfig
           set_kv() {
             grep -q "^$1=" $D && sed -i "s|^$1=.*|$1=$2|" $D || echo "$1=$2" >> $D
+          }
+          unset_k() {
+            sed -i "/^$1=/d; /^# $1 is not set$/d" $D
+            echo "# $1 is not set" >> $D
           }
           if [ "$LZ4" = "true" ]; then
             set_kv CONFIG_CRYPTO_LZ4KD y
@@ -216,11 +238,16 @@ jobs:
               echo '# CONFIG_KSU_HOOK_TRACEPOINT is not set' >> $D
               set_kv CONFIG_KSU_HOOK_SUSFS_INLINE y
             fi
-            for c in SUS_PATH SUS_MOUNT SUS_KSTAT SPOOF_UNAME ENABLE_LOG HIDE_KSU_SUSFS_SYMBOLS \
+            for c in SUS_PATH SUS_MOUNT SUS_KSTAT SPOOF_UNAME HIDE_KSU_SUSFS_SYMBOLS \
               SPOOF_CMDLINE_OR_BOOTCONFIG OPEN_REDIRECT SUS_MAP; do
               set_kv CONFIG_KSU_SUSFS_$c y
             done
+            unset_k CONFIG_KSU_SUSFS_ENABLE_LOG
           fi
+          # KMI 安全优化：关闭强制内存清零、Oops Panic 与 KSU 调试开销
+          for c in INIT_ON_ALLOC_DEFAULT_ON INIT_ON_FREE_DEFAULT_ON PANIC_ON_OOPS KSU_DEBUG; do
+            unset_k CONFIG_$c
+          done
 
       - name: Restore ccache
         uses: actions/cache@v5
@@ -231,28 +258,40 @@ jobs:
 
       - name: Build
         run: |
+          set -eo pipefail
           export ARCH=arm64 SUBARCH=arm64 CCACHE_DIR=~/.ccache
           export PATH="$(pwd)/toolchains/clang/bin:/usr/lib/ccache:$PATH"
           ccache -M 8G
           make LLVM=1 LLVM_IAS=1 O=out LOCALVERSION=-AOSPA-BY@Samrtin fuxi_defconfig -j$(nproc)
-          make LLVM=1 LLVM_IAS=1 O=out olddefconfig
+          scripts/config --file out/.config \
+            --disable INIT_ON_ALLOC_DEFAULT_ON \
+            --disable INIT_ON_FREE_DEFAULT_ON \
+            --disable PANIC_ON_OOPS \
+            --disable KSU_DEBUG
+          if [ "$SUSFS" = "true" ]; then
+            scripts/config --file out/.config --disable KSU_SUSFS_ENABLE_LOG
+          fi
           if [ "$RM" = "BakaSU" ]; then
             if [ "$SUSFS" = "true" ]; then scripts/config --file out/.config --disable KSU_TRACEPOINT_HOOK --enable KSU_SUSFS; fi
             scripts/config --file out/.config --set-str KSU_FULL_NAME_FORMAT "%TAG_NAME%-Samrtin@%REPO_NAME%"
           fi
+          make LLVM=1 LLVM_IAS=1 O=out olddefconfig
           EXTRA=""
           if [ "$RM" = "FinaSU" ]; then
             EXTRA="KSU_REQUIRE_PREINIT=1 KSU_SECOND_SIGNATURE_RELEASE=1"
             [ -n "${CERT_SIZE:-}" ] && EXTRA="$EXTRA KSU_EXPECTED_SIZE2=$CERT_SIZE KSU_EXPECTED_HASH2=$CERT_HASH"
           fi
-          make LLVM=1 LLVM_IAS=1 O=out LOCALVERSION=-AOSPA-BY@Samrtin $EXTRA Image -j$(nproc) 2>&1 | tee out/build.log
+          make LLVM=1 LLVM_IAS=1 CC="ccache clang" O=out LOCALVERSION=-AOSPA-BY@Samrtin $EXTRA Image -j$(nproc) 2>&1 | tee out/build.log
+          ccache -s
 
       - name: Verify
         run: |
           set -e
+          test -s out/arch/arm64/boot/Image
           grep -q '^CONFIG_KSU=y$' out/.config
           if [ "$SUSFS" = "true" ]; then
             grep -q '^CONFIG_KSU_SUSFS=y$' out/.config
+            ! grep -q '^CONFIG_KSU_SUSFS_ENABLE_LOG=y$' out/.config
             if [ "$RM" = "FinaSU" ]; then
               grep -q '^CONFIG_KSU_HOOK_SUSFS_INLINE=y$' out/.config
               ! grep -q '^CONFIG_KSU_HOOK_TRACEPOINT=y$' out/.config
@@ -260,6 +299,12 @@ jobs:
           fi
           if [ "$RM" = "FinaSU" ]; then grep -q 'Manager signature size2' out/build.log; fi
           if [ "$LZ4" = "true" ]; then grep -q '^CONFIG_CRYPTO_LZ4KD=y$' out/.config; fi
+          for c in INIT_ON_ALLOC_DEFAULT_ON INIT_ON_FREE_DEFAULT_ON PANIC_ON_OOPS KSU_DEBUG; do
+            if grep -Eq "^CONFIG_${c}=[ym]$" out/.config; then
+              echo "ERROR: CONFIG_${c} is still enabled!" >&2
+              exit 1
+            fi
+          done
           echo "config checks passed"
 
       - name: Package
@@ -289,8 +334,14 @@ jobs:
         if: env.BOOTIMG == 'true'
         run: |
           set -e
-          curl -sSL -o boot_template.img.gz \
-            "${{ github.server_url }}/${{ github.repository }}/releases/download/boot-template/boot_template.img.gz"
+          # 优先从当前仓库下载 boot-template，不存在时回退至上游仓库；若均不可用则跳过 boot.img 打包
+          if ! (curl -fsSL -o boot_template.img.gz \
+              "${{ github.server_url }}/${{ github.repository }}/releases/download/boot-template/boot_template.img.gz" || \
+            curl -fsSL -o boot_template.img.gz \
+              "https://github.com/SamrtinSinale/AOSPA-Fuxi/releases/download/boot-template/boot_template.img.gz"); then
+            echo "::warning::boot_template.img.gz not found in current or upstream releases; skipping boot.img repack"
+            exit 0
+          fi
           gunzip -f boot_template.img.gz
           curl -sSL -o magisk.apk "https://github.com/topjohnwu/Magisk/releases/download/v27.0/Magisk-v27.0.apk"
           unzip -o -q magisk.apk "lib/x86_64/libmagiskboot.so" -d mbtool
